@@ -3,8 +3,14 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ApiService {
-  static const String _defaultUrl = 'http://10.140.3.242:5001/api/parking';
+  static const String _defaultUrl = 'http://192.168.4.1/api/parking';
   static const String _prefKey = 'api_base_url';
+  static String? _activeUrl;
+
+  // URL yang terbukti hidup; dipakai duluan pada polling berikutnya.
+  static void resetActiveUrl() {
+    _activeUrl = null;
+  }
 
   static Future<String> getBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
@@ -16,23 +22,39 @@ class ApiService {
     return prefs.setString(_prefKey, url);
   }
 
-  static Future<List<ParkingSlot>> fetchParkingStatus() async {
+  static List<String> _candidates(String saved) {
+    final urls = <String>[?_activeUrl, saved, _defaultUrl];
+    return urls.toSet().toList();
+  }
+
+  static Future<List<ParkingSlot>> fetchParkingStatus({
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
     try {
       final baseUrl = await getBaseUrl();
-      final response = await http
-          .get(Uri.parse(baseUrl))
-          .timeout(const Duration(seconds: 5));
-
-      if (response.statusCode == 200) {
-        final Map<String, dynamic> jsonResponse = jsonDecode(response.body);
-        if (jsonResponse['success'] == true) {
-          final List<dynamic> data = jsonResponse['data'];
-          return data.map((json) => ParkingSlot.fromJson(json)).toList();
+      Object? lastError;
+      for (final url in _candidates(baseUrl)) {
+        try {
+          final response = await httpClient
+              .get(Uri.parse(url))
+              .timeout(const Duration(seconds: 2));
+          if (response.statusCode == 200) {
+            final Map<String, dynamic> jsonResponse = jsonDecode(response.body);
+            if (jsonResponse['success'] == true) {
+              final List<dynamic> data = jsonResponse['data'];
+              _activeUrl = url;
+              return data.map((json) => ParkingSlot.fromJson(json)).toList();
+            }
+          }
+          lastError = 'HTTP ${response.statusCode} dari $url';
+        } catch (e) {
+          lastError = e;
         }
       }
-      throw Exception('Gagal memuat data parkir');
-    } catch (e) {
-      throw Exception('Gagal terhubung ke server: $e');
+      throw Exception('Gagal terhubung ke server: $lastError');
+    } finally {
+      if (client == null) httpClient.close();
     }
   }
 }
@@ -55,7 +77,9 @@ class ParkingSlot {
       slot: json['slot'],
       status: json['status'],
       distance: json['distance'],
-      updatedAt: DateTime.parse(json['updatedAt']),
+      updatedAt: json['updatedAt'] != null
+          ? DateTime.parse(json['updatedAt'])
+          : DateTime.now(),
     );
   }
 
